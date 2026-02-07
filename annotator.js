@@ -409,13 +409,17 @@
   }
 
   function isAnnotatorElement(el) {
+    var uiClasses = [
+      PREFIX + 'badge',
+      PREFIX + 'comment-box',
+      PREFIX + 'panel',
+      PREFIX + 'toast',
+    ];
     while (el) {
-      if (
-        el.className &&
-        typeof el.className === 'string' &&
-        el.className.indexOf(PREFIX) !== -1
-      ) {
-        return true;
+      if (el.className && typeof el.className === 'string') {
+        for (var i = 0; i < uiClasses.length; i++) {
+          if (el.className.indexOf(uiClasses[i]) !== -1) return true;
+        }
       }
       el = el.parentElement;
     }
