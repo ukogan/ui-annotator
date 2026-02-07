@@ -6,13 +6,59 @@
   window.__annotatorActive = true;
 
   // ── State ──────────────────────────────────────────────────────────────
+  var STORAGE_KEY = '__annotator_data';
   var annotations = [];
   var annotationCounter = 0;
+  var currentPageBadges = [];
   var activeCommentBox = null;
   var hoveredEl = null;
 
   var Z = 2147483647;
   var PREFIX = '__annotator-';
+
+  // ── Persistence ────────────────────────────────────────────────────────
+  function saveToStorage() {
+    try {
+      var serializable = annotations.map(function (a) {
+        return {
+          index: a.index,
+          url: a.url,
+          selector: a.selector,
+          tag: a.tag,
+          classes: a.classes,
+          id: a.id,
+          textContent: a.textContent,
+          comment: a.comment,
+          rect: a.rect,
+          computedStyles: a.computedStyles,
+        };
+      });
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
+        counter: annotationCounter,
+        annotations: serializable,
+      }));
+    } catch (e) {
+      // sessionStorage may be unavailable (file://, private mode quota)
+    }
+  }
+
+  function loadFromStorage() {
+    try {
+      var raw = sessionStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      var data = JSON.parse(raw);
+      annotationCounter = data.counter || 0;
+      annotations = data.annotations || [];
+    } catch (e) {
+      // ignore parse errors
+    }
+  }
+
+  function clearStorage() {
+    try {
+      sessionStorage.removeItem(STORAGE_KEY);
+    } catch (e) {}
+  }
 
   // ── Style injection ────────────────────────────────────────────────────
   var style = document.createElement('style');
@@ -106,6 +152,11 @@
     '  font-size: 11px;',
     '  line-height: 20px;',
     '}',
+    '.' + PREFIX + 'panel-subtitle {',
+    '  font-size: 11px;',
+    '  color: #94a3b8;',
+    '  margin-top: -4px;',
+    '}',
     '.' + PREFIX + 'panel-buttons {',
     '  display: flex;',
     '  flex-wrap: wrap;',
@@ -155,6 +206,11 @@
     '}',
   ].join('\n');
   document.head.appendChild(style);
+
+  // ── Current page URL ───────────────────────────────────────────────────
+  function currentUrl() {
+    return location.pathname + location.search;
+  }
 
   // ── Selector generator ─────────────────────────────────────────────────
   function getSelector(el) {
@@ -259,6 +315,31 @@
     badge.style.top = (rect.top + window.scrollY - 8) + 'px';
   }
 
+  // Re-pin badges for current-page annotations whose selectors still exist
+  function restoreBadges() {
+    removeCurrentBadges();
+    var url = currentUrl();
+    annotations.forEach(function (a) {
+      if (a.url !== url) return;
+      try {
+        var el = document.querySelector(a.selector);
+        if (el) {
+          var badge = placeBadge(el, a.index);
+          currentPageBadges.push(badge);
+        }
+      } catch (e) {
+        // invalid selector, skip
+      }
+    });
+  }
+
+  function removeCurrentBadges() {
+    currentPageBadges.forEach(function (b) {
+      if (b._cleanup) b._cleanup();
+    });
+    currentPageBadges = [];
+  }
+
   // ── Toast notification ─────────────────────────────────────────────────
   var toastEl = document.createElement('div');
   toastEl.className = PREFIX + 'toast';
@@ -347,6 +428,7 @@
     var rect = el.getBoundingClientRect();
     var entry = {
       index: annotationCounter,
+      url: currentUrl(),
       selector: getSelector(el),
       tag: el.tagName.toLowerCase(),
       classes: Array.from(el.classList).filter(function (c) {
@@ -363,9 +445,13 @@
       },
       computedStyles: getComputedStyleSubset(el),
     };
-    var badge = placeBadge(el, annotationCounter);
-    entry._badge = badge;
     annotations.push(entry);
+    saveToStorage();
+
+    // Place badge on current page
+    var badge = placeBadge(el, annotationCounter);
+    currentPageBadges.push(badge);
+
     updatePanel();
     showToast('Annotation #' + annotationCounter + ' saved');
   }
@@ -432,6 +518,7 @@
       annotations.map(function (a) {
         return {
           index: a.index,
+          url: a.url,
           selector: a.selector,
           tag: a.tag,
           classes: a.classes,
@@ -448,38 +535,58 @@
   }
 
   function toMarkdown() {
-    var lines = ['## UI Annotations', ''];
+    // Group annotations by URL
+    var groups = {};
+    var groupOrder = [];
     annotations.forEach(function (a) {
-      lines.push(
-        '### ' + a.index + '. `' + a.selector + '` (' + a.tag + ')'
-      );
-      lines.push('- **Comment:** ' + a.comment);
-      if (a.textContent) {
-        lines.push('- **Current text:** "' + a.textContent + '"');
+      if (!groups[a.url]) {
+        groups[a.url] = [];
+        groupOrder.push(a.url);
       }
-      var s = a.computedStyles;
-      lines.push(
-        '- **Styles:** font-size: ' +
-          s.fontSize +
-          ', color: ' +
-          s.color +
-          ', bg: ' +
-          s.backgroundColor +
-          ', padding: ' +
-          s.padding
-      );
-      lines.push(
-        '- **Bounding box:** ' +
-          a.rect.width +
-          '\u00d7' +
-          a.rect.height +
-          ' at (' +
-          a.rect.x +
-          ', ' +
-          a.rect.y +
-          ')'
-      );
-      lines.push('');
+      groups[a.url].push(a);
+    });
+
+    var lines = ['## UI Annotations', ''];
+    var multiPage = groupOrder.length > 1;
+
+    groupOrder.forEach(function (url) {
+      if (multiPage) {
+        lines.push('### Page: `' + url + '`');
+        lines.push('');
+      }
+      groups[url].forEach(function (a) {
+        var heading = multiPage ? '####' : '###';
+        lines.push(
+          heading + ' ' + a.index + '. `' + a.selector + '` (' + a.tag + ')'
+        );
+        lines.push('- **Comment:** ' + a.comment);
+        if (a.textContent) {
+          lines.push('- **Current text:** "' + a.textContent + '"');
+        }
+        var s = a.computedStyles;
+        lines.push(
+          '- **Styles:** font-size: ' +
+            s.fontSize +
+            ', color: ' +
+            s.color +
+            ', bg: ' +
+            s.backgroundColor +
+            ', padding: ' +
+            s.padding
+        );
+        lines.push(
+          '- **Bounding box:** ' +
+            a.rect.width +
+            '\u00d7' +
+            a.rect.height +
+            ' at (' +
+            a.rect.x +
+            ', ' +
+            a.rect.y +
+            ')'
+        );
+        lines.push('');
+      });
     });
     return lines.join('\n');
   }
@@ -500,6 +607,18 @@
     count.textContent = annotations.length;
     title.appendChild(count);
     panel.appendChild(title);
+
+    // Show page breakdown if multi-page
+    var thisPageCount = annotations.filter(function (a) {
+      return a.url === currentUrl();
+    }).length;
+    var otherPages = annotations.length - thisPageCount;
+    if (otherPages > 0) {
+      var subtitle = document.createElement('div');
+      subtitle.className = PREFIX + 'panel-subtitle';
+      subtitle.textContent = thisPageCount + ' this page, ' + otherPages + ' from other pages';
+      panel.appendChild(subtitle);
+    }
 
     var buttons = document.createElement('div');
     buttons.className = PREFIX + 'panel-buttons';
@@ -557,22 +676,35 @@
 
   // ── Clear ──────────────────────────────────────────────────────────────
   function clearAnnotations() {
-    annotations.forEach(function (a) {
-      if (a._badge && a._badge._cleanup) a._badge._cleanup();
-    });
+    removeCurrentBadges();
     annotations = [];
     annotationCounter = 0;
+    clearStorage();
     updatePanel();
     showToast('Cleared');
   }
 
   // ── Activate / Teardown ────────────────────────────────────────────────
   function activate() {
+    loadFromStorage();
     document.body.classList.add(PREFIX + 'active');
     document.addEventListener('mousemove', onMouseMove, true);
     document.addEventListener('mouseout', onMouseOut, true);
     document.addEventListener('click', onClick, true);
+    restoreBadges();
     updatePanel();
+
+    if (annotations.length > 0) {
+      var thisPage = annotations.filter(function (a) {
+        return a.url === currentUrl();
+      }).length;
+      var msg = 'Loaded ' + annotations.length + ' annotation' +
+        (annotations.length !== 1 ? 's' : '');
+      if (thisPage < annotations.length) {
+        msg += ' (' + thisPage + ' on this page)';
+      }
+      showToast(msg);
+    }
   }
 
   function teardown() {
@@ -586,8 +718,9 @@
       hoveredEl = null;
     }
     closeCommentBox();
-    clearAnnotations();
+    removeCurrentBadges();
 
+    // Don't clear storage on exit — annotations persist for next activation
     panel.remove();
     toastEl.remove();
     style.remove();
